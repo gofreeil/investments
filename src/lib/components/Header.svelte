@@ -2,6 +2,7 @@
     import { headerHeight } from '$lib/actions/headerHeight';
     import { page } from '$app/state';
     import { currentMemberId, getMember } from '$lib/mockData';
+    import SignupTip from '$lib/components/SignupTip.svelte';
 
     // משתמש מחובר (מגיע מ-+layout.server דרך +layout.svelte); null = אנונימי
     let { user = null }: { user?: { name: string; email: string; image?: string } | null } = $props();
@@ -83,13 +84,17 @@
                     <span class="hidden sm:inline max-w-[120px] truncate">{user.name || user.email}</span>
                 </a>
             {:else}
-                <a
-                    href="/login?redirect=/profile"
-                    class="flex items-center gap-1.5 rounded-xl login-grad hover:brightness-110 px-3 py-2 text-sm font-bold text-white transition-all"
-                >
-                    <span>🕊️</span>
-                    <span class="hidden sm:inline">התחברות</span>
-                </a>
+                <!-- אורח: יד ובועה "לא רשום עדיין?" תלויות מתחת לכפתור -->
+                <span class="relative inline-flex flex-shrink-0">
+                    <a
+                        href="/login?redirect=/profile"
+                        class="flex items-center gap-1.5 rounded-xl login-grad hover:brightness-110 px-3 py-2 text-sm font-bold text-white transition-all"
+                    >
+                        <span>🕊️</span>
+                        <span class="hidden sm:inline">התחברות</span>
+                    </a>
+                    <SignupTip href="/login?redirect=/profile" from="#2563eb" to="#1e40af" hidden={mobileOpen} />
+                </span>
             {/if}
             <button
                 class="md:hidden p-2 rounded-lg bg-white/5 border border-white/10 text-white"
