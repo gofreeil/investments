@@ -1,5 +1,6 @@
 <script lang="ts">
     import '../app.css';
+    import ProfileQuickMenu from '$lib/components/ProfileQuickMenu.svelte';
     import Header from '$lib/components/Header.svelte';
     import Footer from '$lib/components/Footer.svelte';
     import { navigating } from '$app/state';
@@ -21,6 +22,10 @@
 
 <div class="min-h-screen flex flex-col">
     <Header user={data.user} />
+<ProfileQuickMenu
+	items={data.user ? [{ href: '/profile', icon: '👤', label: 'האזור האישי' }, { href: '/proposals', icon: '💡', label: 'הצעות' }, { href: '/assets', icon: '🏢', label: 'נכסים' }, { href: '/market', icon: '📈', label: 'שוק' }, { href: '/calendar', icon: '📅', label: 'יומן' }, { href: '/members', icon: '👥', label: 'חברים' }] : []}
+	adminItems={[]}
+/>
     <main id="main" tabindex="-1" class="flex-grow max-w-7xl w-full mx-auto px-4 py-6">
         {@render children()}
     </main>
