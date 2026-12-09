@@ -1,5 +1,8 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import { tick } from 'svelte';
+	import type { SubmitFunction } from '@sveltejs/kit';
+	import { passwordProblem, revealFeedback } from '$lib/formUtils';
 
 	let { data, form } = $props();
 
@@ -7,6 +10,39 @@
 	let confirm = $state('');
 	let show = $state(false);
 	let loading = $state(false);
+	// מה שחסר/שגוי, מוצג ליד הכפתור (בדיקה משלנו, לא בועת הדפדפן ולא כפתור מושבת בלי הסבר)
+	let problem = $state('');
+	// תקלת רשת / שרת שלא ענה: הודעה ליד הכפתור, והשדות נשארים מלאים
+	let netError = $state('');
+	const NET_ERROR = 'הבקשה לא הגיעה לשרת (אין חיבור, או תקלה רגעית). הסיסמה שהקלדתם נשארה בטופס — נסו שוב.';
+
+	async function reveal() {
+		await tick();
+		revealFeedback('reset-feedback');
+	}
+
+	const submit: SubmitFunction = ({ cancel }) => {
+		if (loading) return cancel();
+		problem = '';
+		netError = '';
+		const msg = passwordProblem(password) || (password !== confirm ? 'שתי הסיסמאות לא זהות — הקלידו את אותה סיסמה בשני השדות.' : '');
+		if (msg) {
+			problem = msg;
+			reveal();
+			return cancel();
+		}
+		loading = true;
+		return async ({ result, update }) => {
+			try {
+				// error (רשת / 413 / שרת שלא ענה): update() היה מרנדר דף שגיאה ומוחק את הטופס
+				if (result.type === 'error') netError = NET_ERROR;
+				else await update({ reset: false });
+			} finally {
+				loading = false;
+			}
+			if (result.type === 'failure' || result.type === 'error') await reveal();
+		};
+	};
 
 	// מד חוזק פשוט: אורך + גיוון. לא חוסם דבר (המינימום היחיד הוא 6 תווים) - רק מכוון לסיסמה טובה יותר.
 	const strength = $derived.by(() => {
@@ -21,7 +57,6 @@
 	const LABELS = ['', 'חלשה', 'סבירה', 'טובה', 'חזקה'];
 	const BAR = ['bg-white/10', 'bg-red-500', 'bg-amber-500', 'bg-lime-500', 'bg-green-500'];
 	const mismatch = $derived(confirm.length > 0 && password !== confirm);
-	const canSubmit = $derived(password.length >= 6 && password === confirm && !loading);
 	const invalidLink = $derived(!data.code || !!form?.expired);
 </script>
 
@@ -39,7 +74,7 @@
 			</div>
 			<p class="mb-6 text-center text-sm leading-relaxed text-gray-300">
 				{form?.error || 'הקישור חסר או לא תקין.'}
-				זה קורה כשנשלח מייל חדש אחריו, או שכבר השתמשתם בו. בקשת קישור חדש לוקחת חצי דקה.
+				זה קורה כשנשלח מייל חדש אחריו, או שכבר השתמשתם בו (אם כבר בחרתם סיסמה — אפשר פשוט להתחבר איתה). בקשת קישור חדש לוקחת חצי דקה.
 			</p>
 			<a href="/forgot-password" class="block w-full rounded-2xl bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-500 hover:to-purple-500 px-4 py-3.5 text-center font-bold text-white transition">
 				שלחו לי קישור חדש
@@ -52,17 +87,8 @@
 				<p class="mt-2 text-sm leading-relaxed text-gray-400">נשאר רק לבחור סיסמה — ומיד אחרי זה תהיו מחוברים.</p>
 			</div>
 
-			<form
-				method="POST"
-				class="space-y-4"
-				use:enhance={() => {
-					loading = true;
-					return async ({ update }) => {
-						await update({ reset: false });
-						loading = false;
-					};
-				}}
-			>
+			<!-- novalidate: את הבדיקה עושים אנחנו (ראו submit), כי בועת הדפדפן לא מוצגת בדפדפני-פנים -->
+			<form method="POST" class="space-y-4" novalidate use:enhance={submit}>
 				<input type="hidden" name="code" value={data.code} />
 
 				<label class="block">
@@ -116,15 +142,15 @@
 				</label>
 				{#if mismatch}<p role="alert" class="-mt-2 text-sm text-red-400">הסיסמאות עדיין לא זהות</p>{/if}
 
-				{#if form?.error}
-					<div role="alert" class="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-center text-sm text-red-400">
-						{form.error}
+				{#if problem || netError || form?.error}
+					<div id="reset-feedback" role="alert" class="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-center text-sm text-red-400">
+						{problem || netError || form?.error}
 					</div>
 				{/if}
 
 				<button
 					type="submit"
-					disabled={!canSubmit}
+					disabled={loading}
 					class="w-full rounded-2xl bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-500 hover:to-purple-500 px-4 py-3.5 font-bold text-white transition disabled:cursor-not-allowed disabled:opacity-50"
 				>
 					{loading ? 'שומר…' : 'שמירת הסיסמה והתחברות'}

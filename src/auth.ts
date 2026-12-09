@@ -2,16 +2,21 @@ import { SvelteKitAuth } from '@auth/sveltekit';
 import Google from '@auth/sveltekit/providers/google';
 import Facebook from '@auth/sveltekit/providers/facebook';
 import Credentials from '@auth/sveltekit/providers/credentials';
+import { CredentialsSignin } from '@auth/sveltekit';
 import type { Handle } from '@sveltejs/kit';
 import {
 	strapiLogin,
 	getStrapiMe,
+	probeStrapiMe,
 	getOrCreateStrapiJwt,
 	readCookie,
 	bestStrapiName,
-	friendlyName
+	friendlyName,
+	loginFailureKind,
+	StrapiAuthError
 } from '$lib/server/strapiAuth';
 import { syncAvatar } from '$lib/server/userAvatar';
+import { cleanEmail } from '$lib/formUtils';
 
 const AUTH_SECRET          = process.env.AUTH_SECRET          ?? '';
 const AUTH_GOOGLE_ID       = process.env.AUTH_GOOGLE_ID       ?? '';
@@ -31,6 +36,23 @@ const noOpAction = async (): Promise<never> => {
 	throw new Error('Auth disabled: AUTH_SECRET not configured');
 };
 
+/**
+ * כישלון כניסה עם סיבה. Auth.js מעביר את `code` אל הדפדפן (signIn(...).code), וכך דף ההתחברות
+ * יכול להגיד "יותר מדי ניסיונות" או "השרת לא ענה" במקום "אימייל או סיסמה שגויים" לכל כשל.
+ * סיסמה שגויה נשארת התנהגות ברירת המחדל של Auth.js (code = "credentials").
+ */
+class CodedSignin extends CredentialsSignin {
+	constructor(code: string) {
+		super();
+		this.code = code;
+	}
+}
+
+/** כשל כניסה ליומן (Vercel logs), בלי אימייל ובלי סיסמה — כדי שאפשר יהיה לבדוק "למה לא נכנסתי" בלי לנחש */
+function logLoginFailure(provider: string, kind: string, status: number | null) {
+	console.warn('[auth-log]', JSON.stringify({ reason: 'login-failed', provider, kind, status }));
+}
+
 // ספקי OAuth נטענים רק אם הוגדרו (אחרת Auth.js זורק על clientId ריק)
 const providers = [
 	Credentials({
@@ -39,7 +61,7 @@ const providers = [
 		credentials: { email: {}, password: {} },
 		async authorize(credentials) {
 			if (!credentials?.email || !credentials?.password) return null;
-			const emailLc = (credentials.email as string).trim().toLowerCase();
+			const emailLc = cleanEmail(credentials.email);
 			try {
 				const { jwt, user } = await strapiLogin(emailLc, credentials.password as string);
 				return {
@@ -48,8 +70,11 @@ const providers = [
 					email: user.email ?? emailLc,
 					strapiJwt: jwt
 				} as { id: string; name: string; email: string; strapiJwt: string };
-			} catch {
-				return null;
+			} catch (e) {
+				const kind = loginFailureKind(e);
+				logLoginFailure('credentials', kind, e instanceof StrapiAuthError ? e.status : null);
+				if (kind === 'credentials') return null;
+				throw new CodedSignin(kind);
 			}
 		}
 	}),
@@ -61,7 +86,12 @@ const providers = [
 		async authorize(_credentials, request) {
 			const jwt = readCookie(request?.headers?.get('cookie'), 'gofreeil-auth');
 			if (!jwt) return null;
-			const me = await getStrapiMe(jwt);
+			// עוגייה מתה = "לא זוהה". Strapi שלא ענה = תקלה, ולא אומרים למשתמש שאין לו חשבון
+			const { me, down } = await probeStrapiMe(jwt);
+			if (down) {
+				logLoginFailure('gofreeil-sso', 'server', null);
+				throw new CodedSignin('server');
+			}
 			if (!me?.email) return null;
 			return {
 				id: String(me.id),

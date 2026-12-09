@@ -2,6 +2,22 @@
 	import { signOut } from '@auth/sveltekit/client';
 
 	let { data } = $props();
+
+	let leaving = $state(false);
+	let signOutError = $state('');
+
+	// ההתנתקות היא בקשה לשרת: בלי חיבור היא נכשלת, והכפתור לא עושה כלום. מסבירים וחוזרים לפעול
+	async function logout() {
+		if (leaving) return;
+		leaving = true;
+		signOutError = '';
+		try {
+			await signOut({ callbackUrl: '/' });
+		} catch {
+			signOutError = 'ההתנתקות לא הגיעה לשרת (אין חיבור). בדקו את האינטרנט ונסו שוב.';
+			leaving = false;
+		}
+	}
 </script>
 
 <svelte:head><title>האזור האישי</title></svelte:head>
@@ -20,11 +36,13 @@
 			</a>
 			<button
 				type="button"
-				onclick={() => signOut({ callbackUrl: '/' })}
-				class="rounded-2xl border border-white/10 bg-white/5 px-4 py-3 font-bold text-gray-300 transition hover:bg-white/10"
+				disabled={leaving}
+				onclick={logout}
+				class="rounded-2xl border border-white/10 bg-white/5 px-4 py-3 font-bold text-gray-300 transition hover:bg-white/10 disabled:opacity-60"
 			>
-				התנתקות
+				{leaving ? 'מתנתק…' : 'התנתקות'}
 			</button>
+			{#if signOutError}<p role="alert" class="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">{signOutError}</p>{/if}
 		</div>
 	</div>
 </div>

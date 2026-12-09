@@ -59,29 +59,95 @@ export function readCookie(cookieHeader: string | null | undefined, name: string
 	return null;
 }
 
+const TIMEOUT_MS = 8000;
+
+/**
+ * כישלון בקריאה ל-Strapi המשותף, עם הסטטוס וההודעה של Strapi עצמו — כדי שאפשר יהיה
+ * להבחין בין "האימייל תפוס", "הסיסמה שגויה", "יותר מדי ניסיונות" ו"השרת לא ענה"
+ * (בלי זה כל כשל נראה למשתמש כמו "אימייל או סיסמה שגויים").
+ * ההודעות של Strapi לא כוללות את הערכים ששלחנו, ולכן בטוח לרשום אותן ביומן.
+ */
+export class StrapiAuthError extends Error {
+	/** 0 = אין תשובה בכלל (רשת, או שהזמן הקצוב נגמר) */
+	status: number;
+	strapiMessage: string;
+	constructor(op: string, status: number, bodyText: string) {
+		let msg = '';
+		try {
+			msg = String(JSON.parse(bodyText)?.error?.message ?? '');
+		} catch {
+			msg = bodyText.slice(0, 200);
+		}
+		super(`${op} → ${status}: ${msg || bodyText.slice(0, 200)}`);
+		this.name = 'StrapiAuthError';
+		this.status = status;
+		this.strapiMessage = msg;
+	}
+	/** "Email or Username are already taken" — Strapi לא מפרט איזה מהשניים */
+	get isTaken() {
+		return /already taken/i.test(this.strapiMessage);
+	}
+	get isUnconfirmed() {
+		return /not confirmed/i.test(this.strapiMessage);
+	}
+	get isBlocked() {
+		return /blocked/i.test(this.strapiMessage);
+	}
+	get isRateLimited() {
+		return this.status === 429;
+	}
+	/** תקלה תשתיתית (רשת/5xx), לא אשמת המשתמש */
+	get isServerIssue() {
+		return this.status === 0 || this.status >= 500;
+	}
+}
+
+async function strapiPost(op: string, path: string, body: unknown): Promise<Response> {
+	let res: Response;
+	try {
+		res = await fetch(STRAPI_URL + path, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(body),
+			signal: AbortSignal.timeout(TIMEOUT_MS)
+		});
+	} catch (e) {
+		throw new StrapiAuthError(op, 0, e instanceof Error ? e.message : String(e));
+	}
+	if (!res.ok) throw new StrapiAuthError(op, res.status, await res.text().catch(() => ''));
+	return res;
+}
+
+export type LoginFailure = 'credentials' | 'unconfirmed' | 'blocked' | 'rate' | 'server';
+
+/** מסווג כישלון כניסה לפי מה ש-Strapi ענה (או לא ענה) */
+export function loginFailureKind(e: unknown): LoginFailure {
+	if (!(e instanceof StrapiAuthError)) return 'server';
+	if (e.isUnconfirmed) return 'unconfirmed';
+	if (e.isBlocked) return 'blocked';
+	if (e.isRateLimited) return 'rate';
+	// סיסמה/אימייל שגויים: Strapi עונה 400. כל השאר (401/403/5xx/אין תשובה) — תקלה בשרת
+	return e.status === 400 ? 'credentials' : 'server';
+}
+
 /** לוגין מול ה-Strapi המשותף */
 export async function strapiLogin(identifier: string, password: string): Promise<{ jwt: string; user: StrapiUser }> {
-	const res = await fetch(STRAPI_URL + '/api/auth/local', {
-		method: 'POST',
-		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({ identifier, password })
-	});
-	if (!res.ok) throw new Error('login failed');
+	const res = await strapiPost('login', '/api/auth/local', { identifier, password });
 	return res.json();
 }
 
-/** הרשמה ל-Strapi המשותף */
-export async function strapiRegister(username: string, email: string, password: string): Promise<{ jwt: string; user: StrapiUser }> {
-	const res = await fetch(STRAPI_URL + '/api/auth/local/register', {
-		method: 'POST',
-		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({ username, email, password })
-	});
-	if (!res.ok) {
-		const text = await res.text();
-		throw new Error('register failed: ' + text);
-	}
+/**
+ * הרשמה ל-Strapi המשותף. כשאישור אימייל מופעל אצלו התשובה חוזרת בלי jwt
+ * (המשתמש נוצר ומחכה לאישור במייל).
+ */
+export async function strapiRegister(username: string, email: string, password: string): Promise<{ jwt?: string; user: StrapiUser }> {
+	const res = await strapiPost('register', '/api/auth/local/register', { username, email, password });
 	return res.json();
+}
+
+/** שליחה חוזרת של מייל אישור החשבון. Strapi עונה 400 כשכבר אושר או שהמשתמש חסום */
+export async function strapiSendConfirmation(email: string): Promise<void> {
+	await strapiPost('send-confirmation', '/api/auth/send-email-confirmation', { email });
 }
 
 /** אימות JWT מול ה-Strapi המשותף (משמש את כניסת ה-SSO) */
@@ -89,12 +155,31 @@ export async function getStrapiMe(jwt: string): Promise<StrapiUser | null> {
 	if (!jwt) return null;
 	try {
 		const res = await fetch(STRAPI_URL + '/api/users/me', {
-			headers: { Authorization: `Bearer ${jwt}` }
+			headers: { Authorization: `Bearer ${jwt}` },
+			signal: AbortSignal.timeout(TIMEOUT_MS)
 		});
 		if (!res.ok) return null;
 		return (await res.json()) as StrapiUser;
 	} catch {
 		return null;
+	}
+}
+
+/**
+ * כמו getStrapiMe, אבל מבדיל בין "הטוקן מת/לא תקין" (me=null) לבין "Strapi לא ענה"
+ * (down=true). כניסת SSO שנכשלת בגלל תקלה לא צריכה להגיד למשתמש "אין לך חשבון".
+ */
+export async function probeStrapiMe(jwt: string): Promise<{ me: StrapiUser | null; down: boolean }> {
+	if (!jwt) return { me: null, down: false };
+	try {
+		const res = await fetch(STRAPI_URL + '/api/users/me', {
+			headers: { Authorization: `Bearer ${jwt}` },
+			signal: AbortSignal.timeout(TIMEOUT_MS)
+		});
+		if (res.ok) return { me: (await res.json()) as StrapiUser, down: false };
+		return { me: null, down: res.status >= 500 || res.status === 429 };
+	} catch {
+		return { me: null, down: true };
 	}
 }
 
@@ -109,11 +194,23 @@ export async function getOrCreateStrapiJwt(email: string | null | undefined, sta
 	try {
 		const { jwt } = await strapiLogin(email, password);
 		return jwt;
-	} catch {
+	} catch (loginErr) {
+		// הכניסה נכשלת כרגיל אצל משתמש חדש (אין עדיין חשבון) — ממשיכים להרשמה
 		try {
 			const { jwt } = await strapiRegister(username, email, password);
-			return jwt;
-		} catch {
+			return jwt ?? null;
+		} catch (regErr) {
+			// בלי JWT של Strapi המשתמש נכנס לאתר אבל לא מזוהה ברשת. לא מפילים את הכניסה, אבל רושמים למה
+			const e = regErr instanceof StrapiAuthError ? regErr : null;
+			console.warn(
+				'[auth-log]',
+				JSON.stringify({
+					reason: 'oauth-strapi-link-failed',
+					login: loginErr instanceof StrapiAuthError ? loginErr.status : null,
+					register: e?.status ?? null,
+					strapi: e?.strapiMessage.slice(0, 120) ?? null
+				})
+			);
 			return null;
 		}
 	}

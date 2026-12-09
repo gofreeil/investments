@@ -3,7 +3,8 @@
 	import { onMount } from 'svelte';
 
 	let { data } = $props();
-	let phase = $state<'working' | 'not_registered'>('working');
+	// failed: הבקשה לא הגיעה / השרת לא ענה — תקלה, ולא "אין לכם חשבון"
+	let phase = $state<'working' | 'not_registered' | 'failed'>('working');
 	let oauthLoading = $state<'google' | 'facebook' | null>(null);
 
 	// הרשמה בלחיצה מתוך מסך "עדיין אין חשבון": Google/Facebook יוצרים חשבון
@@ -40,12 +41,14 @@
 			// authorize() נכשל (אין עוגייה משותפת תקינה) → Auth.js מחזיר אותנו למסך
 			// ההתחברות; מתייחסים לזה כ"לא זוהה".
 			if (!url || /\/auth\/(signin|error)|[?&]error=/.test(url)) {
-				phase = 'not_registered';
+				// code=server: Strapi לא ענה. לא אומרים למשתמש שאין לו חשבון כשהתקלה היא אצלנו
+				phase = /[?&]code=server(?:&|$)/.test(url ?? '') ? 'failed' : 'not_registered';
 				return;
 			}
 			window.location.href = url;
 		} catch {
-			phase = 'not_registered';
+			// אין רשת, או שהשרת ענה בדף שגיאה במקום JSON
+			phase = 'failed';
 		}
 	});
 </script>
@@ -58,6 +61,24 @@
 			<div class="mb-4 text-5xl">🕊️</div>
 			<h1 class="mb-2 text-2xl font-black text-white">מזהה אותך...</h1>
 			<p class="text-sm text-gray-400">רק רגע, מתחברים דרך יוצאים לחירות</p>
+		{:else if phase === 'failed'}
+			<div class="mb-4 text-5xl">📡</div>
+			<h1 class="mb-2 text-2xl font-black text-yellow-300">לא הצלחנו להתחבר כרגע</h1>
+			<p class="mb-6 text-sm leading-relaxed text-gray-300">
+				זו תקלה בחיבור או בשרת, לא בחשבון שלכם. נסו שוב בעוד רגע.
+			</p>
+			<div class="flex flex-col gap-2.5">
+				<button
+					type="button"
+					onclick={() => location.reload()}
+					class="w-full rounded-xl bg-gradient-to-r from-blue-600 to-purple-600 px-4 py-3 font-bold text-white transition hover:from-blue-500 hover:to-purple-500"
+				>
+					נסו שוב
+				</button>
+				<a href="/login?redirect={encodeURIComponent(data.returnTo || '/')}" class="text-sm text-gray-400 underline hover:text-gray-200">
+					או התחברו עם אימייל וסיסמה
+				</a>
+			</div>
 		{:else}
 			<div class="mb-4 text-5xl">🔒</div>
 			<h1 class="mb-2 text-2xl font-black text-yellow-300">עוד רגע ואתם בפנים</h1>

@@ -35,11 +35,25 @@ async function post(path: string, body: unknown, f: typeof fetch): Promise<Respo
 /**
  * שולח מייל שחזור. תשובת השרת זהה גם כשהאימייל לא רשום (אין דליפת "מי רשום"),
  * ולכן הצלחה כאן אומרת רק "הבקשה התקבלה".
+ * תקלת שרת (5xx) או שרת שלא ענה: ניסיון חוזר אחד אחרי 1.5 שניות. בטוח לחזור — כשהמייל
+ * נכשל Strapi מוחק את "הקירור" של הכתובת, ולכן הניסיון השני באמת שולח.
  */
 export async function requestPasswordReset(email: string, origin: string, f: typeof fetch = fetch): Promise<void> {
-	let res = await post('auth/forgot-password', { email, resetUrl: `${origin}/reset-password` }, f);
-	// שרת ישן (לפני התמיכה ב-resetUrl) דוחה שדה לא מוכר ב-400 - מנסים בלעדיו.
-	if (res.status === 400) res = await post('auth/forgot-password', { email }, f);
+	const attempt = async () => {
+		let res = await post('auth/forgot-password', { email, resetUrl: `${origin}/reset-password` }, f);
+		// שרת ישן (לפני התמיכה ב-resetUrl) דוחה שדה לא מוכר ב-400 - מנסים בלעדיו.
+		if (res.status === 400) res = await post('auth/forgot-password', { email }, f);
+		return res;
+	};
+	let res: Response | null = await attempt().catch((e) => {
+		if (e instanceof RecoveryError && e.kind === 'server') return null;
+		throw e;
+	});
+	if (!res || res.status >= 500) {
+		console.warn('forgot-password: strapi unavailable, retrying once:', res ? res.status : 'no response');
+		await new Promise((r) => setTimeout(r, 1500));
+		res = await attempt();
+	}
 	if (res.status === 429) throw new RecoveryError('rate');
 	if (!res.ok) throw new RecoveryError(res.status >= 500 ? 'server' : 'invalid');
 }

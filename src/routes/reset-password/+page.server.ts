@@ -1,6 +1,7 @@
 import { fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
 import { confirmPasswordReset, RecoveryError, SHARED_COOKIE, sharedCookieOptions } from '$lib/server/recovery';
+import { passwordProblem } from '$lib/formUtils';
 
 // האתר מוגדר כ-prerender גורף (+layout.ts); דפים עם actions חייבים להיות דינמיים.
 export const prerender = false;
@@ -24,20 +25,24 @@ export const actions: Actions = {
 		const confirm = String(form.get('confirm') || '');
 
 		if (!code) return failReset(400, 'הקישור לא תקין.', true);
-		if (password.length < 6) return failReset(400, 'הסיסמה צריכה להכיל לפחות 6 תווים.');
+		// גם "ארוכה מדי" (Strapi דוחה מעל 72 בתים) — אחרת זה נראה כמו "הקישור פג תוקף"
+		const passwordMsg = passwordProblem(password);
+		if (passwordMsg) return failReset(400, passwordMsg);
 		if (password !== confirm) return failReset(400, 'שתי הסיסמאות לא זהות. נסו שוב.');
 
 		let jwt: string;
 		try {
 			jwt = await confirmPasswordReset(code, password, fetch);
 		} catch (err) {
-			if (err instanceof RecoveryError && err.kind === 'invalid') {
+			const kind = err instanceof RecoveryError ? err.kind : 'unknown';
+			// סיכום מה נשלח (אורכים בלבד — לא הקוד ולא הסיסמה), כדי שאפשר יהיה לברר "למה לא הצלחתי לאפס"
+			console.warn('[reset-password] failed', JSON.stringify({ kind, codeLen: code.length, passwordLen: password.length }));
+			if (kind === 'invalid') {
 				return failReset(400, 'הקישור כבר נוצל או שפג תוקפו (הוא תקף לשעתיים).', true);
 			}
-			if (err instanceof RecoveryError && err.kind === 'rate') {
+			if (kind === 'rate') {
 				return failReset(429, 'יותר מדי ניסיונות. נסו שוב בעוד כמה דקות.');
 			}
-			console.warn('reset-password failed:', err instanceof Error ? err.message : err);
 			return failReset(503, 'תקלה זמנית בשרת. נסו שוב בעוד רגע.');
 		}
 

@@ -2,41 +2,88 @@
 	import FirstTimeTip from '$lib/components/FirstTimeTip.svelte';
 	import PasswordInput from '$lib/components/PasswordInput.svelte';
 	import { signIn } from '@auth/sveltekit/client';
+	import { tick } from 'svelte';
+	import { EMAIL_MAX, authFailureText, cleanEmail, emailProblem, revealFeedback } from '$lib/formUtils';
 
 	let { data } = $props();
 
-	let email = $state('');
+	// svelte-ignore state_referenced_locally
+	let email = $state(data.email ?? '');
 	let password = $state('');
 	let loading = $state<'google' | 'facebook' | 'credentials' | 'sso' | null>(null);
-	let err = $state<string | null>(null);
+	/** כישלון כניסה — מוצג ליד כפתור "התחבר" (kind = סיבה, ראו authFailureText) */
+	let err = $state<{ text: string; kind: string } | null>(null);
+	let formEl = $state<HTMLFormElement | null>(null);
 
 	// האימייל שהוקלד נשלח לדף השחזור - לא צריך להקליד אותו פעמיים.
 	// כפתור וואטסאפ לאדמין הרשת - למי שנתקע עם הסיסמה/הכניסה
 	const waHref = $derived(`https://wa.me/${data.supportWa}?text=${encodeURIComponent('שלום, אני מתקשה להתחבר לחשבון שלי באתר. אשמח לעזרה.')}`);
 	const forgotHref = $derived(
-		email.includes('@') ? `/forgot-password?email=${encodeURIComponent(email.trim())}` : '/forgot-password'
+		email.includes('@') ? `/forgot-password?email=${encodeURIComponent(cleanEmail(email))}` : '/forgot-password'
+	);
+	const registerHref = $derived(
+		`/register?redirect=${encodeURIComponent(data.redirectTo || '/')}${email.includes('@') ? `&email=${encodeURIComponent(cleanEmail(email))}` : ''}`
 	);
 
-	function oauth(provider: 'google' | 'facebook') {
+	// כשל שהגיע בכתובת (?error=…&code=…) אחרי ניווט של Auth.js — לא מציגים "שגיאה" סתומה
+	const urlError = $derived(
+		data.error === 'CredentialsSignin'
+			? authFailureText(data.code || 'credentials')
+			: data.error
+				? 'שגיאה בהתחברות. נסו שוב, או היכנסו עם אימייל וסיסמה.'
+				: ''
+	);
+
+	/** מציג את הכישלון ליד הכפתור, גולל אליו וממקד את השדה הרלוונטי */
+	async function showError(kind: string, field?: 'email' | 'password', text?: string) {
+		err = { kind, text: text ?? authFailureText(kind) };
+		await tick();
+		revealFeedback('login-feedback');
+		if (field) formEl?.querySelector<HTMLInputElement>(field === 'email' ? 'input[type="email"]' : '.pw input')?.focus({ preventScroll: true });
+	}
+
+	async function oauth(provider: 'google' | 'facebook') {
 		loading = provider;
-		signIn(provider, { callbackUrl: data.redirectTo || '/' });
+		err = null;
+		try {
+			await signIn(provider, { callbackUrl: data.redirectTo || '/' });
+		} catch {
+			// הבקשה לא הגיעה לשרת: משחררים את הכפתור ומסבירים, במקום להשאיר אותו נעול
+			loading = null;
+			await showError('network');
+		}
 	}
 
 	async function credentials(e: Event) {
 		e.preventDefault();
-		loading = 'credentials';
+		if (loading) return;
 		err = null;
-		const res = await signIn('credentials', {
-			email: email.trim().toLowerCase(),
-			password,
-			redirect: false,
-			callbackUrl: data.redirectTo || '/'
-		});
-		if (res?.error) {
-			err = 'אימייל או סיסמה שגויים';
-			loading = null;
-		} else {
-			window.location.href = data.redirectTo || '/';
+		// בדיקה משלנו במקום הבועה של הדפדפן: בדפדפני-פנים של וואטסאפ/טלגרם היא לא מוצגת,
+		// והלחיצה נראית כאילו לא עשתה כלום
+		const em = cleanEmail(email);
+		const emailMsg = emailProblem(em);
+		if (emailMsg) return showError('input', 'email', emailMsg);
+		if (!password) return showError('input', 'password', 'חסרה סיסמה — הקלידו את הסיסמה שלכם.');
+		loading = 'credentials';
+		let leaving = false;
+		try {
+			const res = await signIn('credentials', {
+				email: em,
+				password,
+				redirect: false,
+				callbackUrl: data.redirectTo || '/'
+			});
+			if (res?.error) {
+				await showError(res.code || 'credentials');
+			} else {
+				leaving = true;
+				window.location.href = data.redirectTo || '/';
+			}
+		} catch {
+			// הבקשה לא הגיעה (רשת) או שהשרת ענה בדף שגיאה: הטופס נשאר מלא והכפתור חוזר לפעול
+			await showError('network');
+		} finally {
+			if (!leaving) loading = null;
 		}
 	}
 
@@ -68,15 +115,10 @@
 			<p class="mt-1 text-sm text-gray-400">התחברו לחשבון יוצאים לחירות שלכם</p>
 		</div>
 
-		{#if err || data.error}
-			<div class="mb-4 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-center text-sm text-red-400">
-				{err ?? 'שגיאה בהתחברות. נסו שוב.'}
-				{#if err}
-					<ul class="mt-2 list-disc space-y-1 pr-5 text-right text-xs leading-relaxed text-gray-300">
-						<li>נרשמתם בעבר עם <strong>Google</strong> או <strong>Facebook</strong>? אז אין לכם סיסמה — היכנסו עם הכפתורים שלמעלה.</li>
-						<li>שכחתם את הסיסמה? <a href={forgotHref} class="font-bold text-purple-300 underline">שלחו לי קישור לבחירת סיסמה חדשה</a></li>
-					</ul>
-				{/if}
+		<!-- כשל שהגיע בכתובת (אחרי ניווט של Auth.js). כשל של לחיצה על "התחבר" מוצג ליד הכפתור -->
+		{#if urlError && !err}
+			<div role="alert" class="mb-4 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-center text-sm text-red-400">
+				{urlError}
 			</div>
 		{/if}
 
@@ -177,17 +219,20 @@
 			<div class="h-px flex-1 bg-white/10"></div>
 		</div>
 
-		<form onsubmit={credentials} class="space-y-4">
+		<!-- novalidate: את הבדיקה עושים אנחנו (ראו credentials), כי בועת הדפדפן לא מוצגת בדפדפני-פנים -->
+		<form bind:this={formEl} onsubmit={credentials} novalidate class="space-y-4">
 			<input
 				type="email"
-				required
+				inputmode="email"
+				autocapitalize="none"
+				spellcheck="false"
+				maxlength={EMAIL_MAX}
 				bind:value={email}
 				placeholder="אימייל"
 				autocomplete="email"
 				class="w-full rounded-xl border border-white/10 bg-[#1e293b] px-4 py-3 text-white placeholder-gray-500 focus:border-purple-500 focus:outline-none"
 			/>
 			<PasswordInput
-				required
 				bind:value={password}
 				placeholder="סיסמה"
 				autocomplete="current-password"
@@ -197,6 +242,29 @@
 				<a href={forgotHref} class="text-sm text-purple-400 hover:text-purple-300">שכחתי סיסמה</a>
 				<a href={waHref} target="_blank" rel="noopener noreferrer" class="ms-3 text-sm text-emerald-400 hover:text-emerald-300">💬 נתקלת בבעיה? כתבו לאדמין בוואטסאפ</a>
 			</div>
+			<!-- המשוב ליד הכפתור: שגיאה בראש הדף (מעל כפתורי Google/SSO) נראית כמו "לחצתי ולא קרה כלום" -->
+			{#if err}
+				<div id="login-feedback" role="alert" class="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-center text-sm text-red-400">
+					<p class="font-bold">⚠️ ההתחברות לא הושלמה</p>
+					<p class="mt-1 leading-relaxed">{err.text}</p>
+					{#if err.kind !== 'input'}
+					<ul class="mt-2 list-disc space-y-1 pr-5 text-right text-xs leading-relaxed text-gray-300">
+						{#if err.kind === 'credentials'}
+							<li>נרשמתם בעבר עם <strong>Google</strong> או <strong>Facebook</strong>? אז אין לכם סיסמה — היכנסו עם הכפתורים שלמעלה.</li>
+							<li>שכחתם את הסיסמה? <a href={forgotHref} class="font-bold text-purple-300 underline">שלחו לי קישור לבחירת סיסמה חדשה</a></li>
+						{:else if err.kind === 'unconfirmed'}
+							<li>לא קיבלתם מייל? <a href={registerHref} class="font-bold text-purple-300 underline">הירשמו שוב עם אותו אימייל ואותה סיסמה</a> ונשלח אחד חדש.</li>
+						{:else if err.kind === 'rate'}
+							<li>או <a href={forgotHref} class="font-bold text-purple-300 underline">בקשו קישור לבחירת סיסמה חדשה</a> — זה לא נחסם.</li>
+						{:else if err.kind === 'blocked'}
+								<li><a href={waHref} target="_blank" rel="noopener noreferrer" class="font-bold text-emerald-300 underline">פתיחת וואטסאפ לאדמין</a></li>
+							{:else if err.kind === 'server' || err.kind === 'network'}
+							<li>אם זה חוזר — <a href={waHref} target="_blank" rel="noopener noreferrer" class="font-bold text-emerald-300 underline">כתבו לאדמין בוואטסאפ</a>.</li>
+						{/if}
+					</ul>
+					{/if}
+				</div>
+			{/if}
 			<button
 				type="submit"
 				disabled={loading === 'credentials'}
@@ -208,7 +276,7 @@
 
 		<p class="mt-6 text-center text-sm text-gray-400">
 			אין לכם חשבון?
-			<a href="/register?redirect={encodeURIComponent(data.redirectTo || '/')}" class="font-bold text-purple-400 hover:text-purple-300">הרשמה</a>
+			<a href={registerHref} class="font-bold text-purple-400 hover:text-purple-300">הרשמה</a>
 		</p>
 	</div>
 </div>

@@ -2,6 +2,7 @@ import { redirect } from '@sveltejs/kit';
 import type { PageServerLoad } from './$types';
 import { oauthEnabled } from '../../auth';
 import { getStrapiMe, bestStrapiName, friendlyName } from '$lib/server/strapiAuth';
+import { cleanEmail } from '$lib/formUtils';
 
 export const prerender = false;
 
@@ -39,5 +40,14 @@ export const load: PageServerLoad = async ({ locals, url, cookies }) => {
 	}
 
 	// כפתור Google/Facebook מוצג רק אם הספק באמת מוגדר (מפתחות ב-env)
-	return { supportWa: await fetchSupportWa(), redirectTo, error: url.searchParams.get('error') ?? null, oauth: oauthEnabled, ssoName };
+	// code: סיבת הכישלון שהשרת הוסיף (ראו CodedSignin ב-auth.ts); email: מילוי מראש מדף ההרשמה ("האימייל כבר רשום")
+	return {
+		supportWa: await fetchSupportWa(),
+		redirectTo,
+		error: url.searchParams.get('error') ?? null,
+		code: url.searchParams.get('code') ?? null,
+		email: cleanEmail(url.searchParams.get('email')),
+		oauth: oauthEnabled,
+		ssoName
+	};
 };

@@ -1,10 +1,39 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import { tick } from 'svelte';
+	import type { SubmitFunction } from '@sveltejs/kit';
+	import { EMAIL_MAX, revealFeedback } from '$lib/formUtils';
 
 	let { data, form } = $props();
 
+	// svelte-ignore state_referenced_locally
 	let email = $state(data.email || '');
 	let loading = $state(false);
+	// תקלת רשת / שרת שלא ענה: ההודעה כאן ליד הכפתור, והטופס נשאר מלא
+	// (update() על תוצאת error הייתה מרנדרת דף שגיאה ומוחקת את מה שהוקלד)
+	let netError = $state('');
+	const NET_ERROR = 'הבקשה לא הגיעה לשרת (אין חיבור, או תקלה רגעית). נסו שוב.';
+
+	const submit: SubmitFunction = () => {
+		loading = true;
+		netError = '';
+		return async ({ result, update }) => {
+			try {
+				if (result.type === 'error') {
+					netError = NET_ERROR;
+				} else {
+					await update({ reset: false });
+				}
+			} finally {
+				loading = false;
+			}
+			// כשל (אימייל לא תקין, יותר מדי בקשות, תקלה): מוודאים שההודעה בטווח הראייה, ליד הכפתור
+			if (result.type !== 'success') {
+				await tick();
+				revealFeedback('forgot-feedback');
+			}
+		};
+	};
 	// בפועל השרת מגביל לשליחה אחת ל-45 שניות לכתובת; מעט מעל כדי שהלחיצה החוזרת תמיד תשלח.
 	const COOLDOWN = 50;
 	let cooldown = $state(0);
@@ -78,13 +107,7 @@
 				<form
 					method="POST"
 					action="?/send"
-					use:enhance={() => {
-						loading = true;
-						return async ({ update }) => {
-							await update({ reset: false });
-							loading = false;
-						};
-					}}
+					use:enhance={submit}
 				>
 					<input type="hidden" name="email" value={sentTo} />
 					<button
@@ -96,9 +119,9 @@
 					</button>
 				</form>
 
-				{#if form?.error}
-					<div role="alert" class="mt-4 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-center text-sm text-red-400">
-						{form.error}
+				{#if netError || form?.error}
+					<div id="forgot-feedback" role="alert" class="mt-4 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-center text-sm text-red-400">
+						{netError || form?.error}
 					</div>
 				{/if}
 
@@ -119,13 +142,8 @@
 					method="POST"
 					action="?/send"
 					class="space-y-4"
-					use:enhance={() => {
-						loading = true;
-						return async ({ update }) => {
-							await update({ reset: false });
-							loading = false;
-						};
-					}}
+					novalidate
+					use:enhance={submit}
 				>
 					<label class="block">
 						<span class="mb-1.5 block text-sm text-gray-300">האימייל שלכם</span>
@@ -137,16 +155,19 @@
 							placeholder="name@example.com"
 							autocomplete="email"
 							inputmode="email"
+							autocapitalize="none"
+							spellcheck="false"
+							maxlength={EMAIL_MAX}
 							dir="ltr"
 							autofocus
-							required
 							class="w-full rounded-xl border border-white/10 bg-[#1e293b] px-4 py-3 text-left text-white placeholder-gray-500 focus:outline-none focus:border-purple-500"
 						/>
 					</label>
 
-					{#if form?.error}
-						<div role="alert" class="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-center text-sm text-red-400">
-							{form.error}
+					<!-- המשוב ליד הכפתור (ראו submit): לא מסתמכים על בועת הדפדפן, שלא מוצגת בדפדפני-פנים -->
+					{#if netError || form?.error}
+						<div id="forgot-feedback" role="alert" class="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-center text-sm text-red-400">
+							{netError || form?.error}
 						</div>
 					{/if}
 
