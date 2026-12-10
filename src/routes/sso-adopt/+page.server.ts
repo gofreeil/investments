@@ -1,5 +1,8 @@
 import type { PageServerLoad } from './$types';
 
+// האתר מוגדר כ-prerender גורף (+layout.ts); הדף קורא את ה-query ולכן חייב להיות דינמי.
+export const prerender = false;
+
 /**
  * דף ביניים לזיהוי אוטומטי (ראו $lib/server/ssoAdopt.ts). ה-hook הפנה לכאן כי
  * קיימת עוגיית gofreeil-auth ואין סשן מקומי. הדף עצמו מקים את הסשן בדפדפן
